@@ -1,6 +1,6 @@
 'Fast `.py` and `.ipynb` type diagnostics via `ty check` with `lnhash` addresses and diff/baseline filtering.'
 
-import re, subprocess
+import os, re, subprocess
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -114,7 +114,7 @@ def type_check(
     root = project_root(target)
     ty_bin = resolve_tool("ty", root)
     if not ty_bin: raise RuntimeError("`ty` executable not found; install with `uv tool install ty` or add `ty` to the environment.")
-    py = Path(python).resolve() if python else resolve_python(root)
+    py = Path(os.path.abspath(Path(python).expanduser())) if python else resolve_python(root)
     cmd = [ty_bin, "check", "--output-format", "concise", "--project", str(root)]
     if py: cmd += ["--python", str(py)]
     if baseline: cmd += ["--baseline", str(Path(baseline).resolve())]

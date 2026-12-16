@@ -104,7 +104,7 @@ def run_coverage(
     "Run `pytest --cov --cov-context=test` to record line-to-test contexts in `.coverage` (and optional `coverage.xml`)."
     proj = project_root(root)
     pkg = package or _infer_package(proj)
-    py = Path(python).resolve() if python else (resolve_python(proj) or Path(sys.executable))
+    py = Path(os.path.abspath(Path(python).expanduser())) if python else (resolve_python(proj) or Path(sys.executable))
     cmd = [str(py), "-m", "pytest", "-q", "-p", "pytest_cov", f"--cov={pkg}", "--cov-context=test"]
     if xml: cmd.append("--cov-report=xml")
     cmd.extend(pytest_args)
