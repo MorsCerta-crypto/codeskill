@@ -4,10 +4,13 @@ import difflib, json, os, re, subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from fastcore.nbio import read_nb, write_nb
-from ._util import line_addr, rel_path, resolve_tool
+from ._util import generated_owner_path, line_addr, project_root, rel_path, resolve_tool
 from .lsp import TextEdit, _SKIP_DIRS, _apply_edits_to_text, lsp_rename_preview
 
 __all__ = ["DocEdit", "RefactorPlan", "rename_symbol"]
+
+_SKIP_DOC_FILES = {"changelog.md", "history.md"}
+_SKIP_DOC_DIRS = {"archive"}
 
 
 @dataclass
@@ -62,9 +65,9 @@ def _doc_backtick_re(old_name: str) -> re.Pattern:
 def _find_doc_files(root: Path) -> list[Path]:
     out = []
     for cur, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith("."))
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and d.lower() not in _SKIP_DOC_DIRS and not d.startswith("."))
         for f in sorted(files):
-            if f.endswith((".ipynb", ".md")): out.append(Path(cur) / f)
+            if f.endswith((".ipynb", ".md")) and f.lower() not in _SKIP_DOC_FILES: out.append(Path(cur) / f)
     return out
 
 
@@ -153,6 +156,10 @@ def rename_symbol(
     run_export: bool = False, # Run `ship-export` after applying when `ship/` exists
 ) -> RefactorPlan:
     "Atomically rename a symbol across `.py`, `.ipynb` code cells, and optional Markdown backticks using LSP."
+    p = Path(path).resolve()
+    if owner := generated_owner_path(p):
+        root = project_root(p)
+        raise ValueError(f"Refusing to rename generated export `{rel_path(p, root)}`; rename in owning notebook `{rel_path(owner, root)}` with `cell_id=...` instead.")
     plan = lsp_rename_preview(path, line, col, new_name, cell_id=cell_id)
     doc_edits, doc_updates = _collect_doc_edits(plan.root, plan.old_name, new_name) if update_docs else ([], {})
     diff_parts = [plan.diff] if plan.diff else []

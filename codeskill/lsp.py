@@ -14,7 +14,7 @@ _SERVERS = dict(python=("ty", ("server",), "python", "Install `ty` (e.g. `uv too
     typescript=("typescript-language-server", ("--stdio",), "typescript", "Install `typescript-language-server`."))
 _EXT_LANG = {".py": "python", ".pyi": "python", ".ipynb": "python", ".rs": "rust",
     ".ts": "typescript", ".tsx": "typescript", ".js": "typescript", ".jsx": "typescript", ".mjs": "typescript"}
-_SKIP_DIRS = {".git", ".venv", "__pycache__", "node_modules", "_docs", ".worktrees", "dist", "build", "mutants"}
+_SKIP_DIRS = {".git", ".venv", "__pycache__", "node_modules", "_docs", "_proc", ".worktrees", "dist", "build"}
 _SESSIONS = {}
 
 

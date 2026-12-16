@@ -111,7 +111,7 @@ def run_coverage(
     env = {**os.environ, "PYTHONPATH": f"{proj}{os.pathsep}{os.environ['PYTHONPATH']}" if os.environ.get("PYTHONPATH") else str(proj)}
     proc = subprocess.run(cmd, cwd=proj, capture_output=True, text=True, env=env)
     if proc.returncode == 4 and ("unrecognized arguments: --cov" in proc.stderr or "No module named 'pytest_cov'" in proc.stderr):
-        raise RuntimeError("`pytest-cov` is not installed in the target environment; install `codeskill[quality]` or `pytest-cov`.")
+        raise RuntimeError("`pytest-cov` is not installed in the target environment; install `codeskill[cov]` or `pytest-cov`.")
     out = (proc.stdout + "\n" + proc.stderr).strip()
     return CoverageRun(proj.name, proc.returncode == 0, proj / ".coverage", (proj / "coverage.xml") if xml else None, out)
 
@@ -133,7 +133,7 @@ def tests_for_lines(
 ) -> LineTests:
     "Return the exact `pytest` test node IDs that executed `path` lines `start_line..end_line`."
     try: from coverage import CoverageData
-    except ModuleNotFoundError as e: raise RuntimeError("`coverage` is required; install `codeskill[quality]`.") from e
+    except ModuleNotFoundError as e: raise RuntimeError("`coverage` is required; install `codeskill[cov]`.") from e
     target = Path(path).resolve()
     root = project_root(target)
     db = Path(cov_db)
@@ -175,7 +175,7 @@ def diff_coverage(
     proj = project_root(root)
     groot = git_root(proj) or proj
     dc_bin = resolve_tool("diff-cover", proj)
-    if not dc_bin: raise RuntimeError("`diff-cover` executable not found; install `codeskill[quality]` or `diff-cover`.")
+    if not dc_bin: raise RuntimeError("`diff-cover` executable not found; install `codeskill[cov]` or `diff-cover`.")
     xml_p = Path(cov_xml) if Path(cov_xml).is_absolute() else (proj / cov_xml)
     if not xml_p.is_file(): raise FileNotFoundError(f"Coverage XML not found: {xml_p}. Run `run_coverage(xml=True)` first.")
     ref = _resolve_compare_ref(groot, base)

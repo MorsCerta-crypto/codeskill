@@ -1,11 +1,12 @@
 'Multi-repository dependency graphs and downstream impact tracing via `catalog.yaml` and `[tool.uv.sources]`.'
 
-import importlib, re
+import importlib, json, re
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 import yaml
 from ._util import read_pyproject
+from .lsp import LspLocation, lsp_references
 
 __all__ = ["RepoNode", "WorkspaceEdge", "WorkspaceGraph", "DownstreamHit", "WorkspaceImpact", "workspace_graph", "workspace_impact"]
 
@@ -92,16 +93,20 @@ class DownstreamHit:
 
 @dataclass
 class WorkspaceImpact:
-    "Combined local (`nbskill.impact`, when available) and cross-repo blast radius."
+    "Combined local (`nbskill.impact` + optional LSP references) and cross-repo blast radius."
     target: str
     seed_repo: str
     downstream: list[DownstreamHit] = field(default_factory=list)
     local_impact: object | None = None
+    local_refs: list[LspLocation] = field(default_factory=list)
     commands: list[str] = field(default_factory=list)
 
     def __str__(self) -> str:
         lines = [f"Workspace impact for `{self.target}` (seed: {self.seed_repo}, {len(self.downstream)} downstream repo(s)):"]
-        if self.local_impact is not None:
+        if self.local_refs:
+            lines.append(f"Local LSP references ({len(self.local_refs)}):")
+            lines.extend(f"  {r}" for r in self.local_refs[:15])
+        elif self.local_impact is not None:
             lines.append("Local impact:")
             lines.extend(f"  {ln}" for ln in str(self.local_impact).splitlines()[:15])
         if self.downstream:
@@ -245,25 +250,86 @@ def _resolve_target(g: WorkspaceGraph, target: str | Path) -> tuple[str, str | N
     raise KeyError(f"Could not match target `{target}` to any repository in {g.ws_root}.")
 
 
+def _symbol_col(file_path: Path, cell_id: str, lineno: int, name: str) -> int:
+    try:
+        if cell_id and file_path.suffix == ".ipynb":
+            cells = json.loads(file_path.read_text(encoding="utf-8")).get("cells", [])
+            src = next(("".join(c.get("source", "")) for i, c in enumerate(cells) if str(c.get("id") or f"cell-{i}") == cell_id), "")
+        else: src = file_path.read_text(encoding="utf-8", errors="replace")
+        lines = src.splitlines()
+        if 1 <= lineno <= len(lines) and (m := re.search(rf"\b{re.escape(name)}\b", lines[lineno - 1])): return m.start() + 1
+    except (OSError, ValueError): pass
+    return 1
+
+
+def _exported_symbol_loc(seed_path: Path, mod: str, name: str) -> tuple[Path, int, int] | None:
+    if not mod: return None
+    parts = mod.split(".")
+    cands = [seed_path.joinpath(*parts).with_suffix(".py"), seed_path.joinpath(*parts, "__init__.py")]
+    rx = re.compile(rf"^\s*(?:async\s+def|def|class)\s+({re.escape(name)})\b")
+    for fp in cands:
+        if not fp.is_file(): continue
+        for ln_no, ln in enumerate(fp.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if m := rx.match(ln): return fp, ln_no, m.start(1) + 1
+    return None
+
+
+def _collect_seed_refs(seed_path: Path, syms: list) -> list[LspLocation]:
+    refs, seen = [], set()
+    for s in syms[:3]:
+        queries = []
+        if exp := _exported_symbol_loc(seed_path, getattr(s, "module", ""), s.name): queries.append((*exp, None))
+        if (fp := seed_path / s.node_id).is_file(): queries.append((fp, s.lineno, _symbol_col(fp, s.cell_id, s.lineno, s.name), s.cell_id or None))
+        for qpath, qln, qcol, qcid in queries:
+            try: found = lsp_references(qpath, qln, qcol, cell_id=qcid, include_declaration=True)
+            except Exception: continue
+            for r in found:
+                if (key := (r.path, r.cell_id, r.lineno, r.col)) not in seen:
+                    seen.add(key)
+                    refs.append(r)
+    return refs
+
+
+def _refine_symbol_impact(seed_path: Path, local_target: str, local_imp) -> tuple[list, list]:
+    if local_imp is None or (seed_path / local_target).exists(): return [], []
+    seeds = getattr(local_imp, "seeds", None) or []
+    if not seeds: return [], []
+    try: g = importlib.import_module("nbskill.graph").nb_graph(seed_path)
+    except Exception: return [], []
+    syms = [g.symbols[s] for s in seeds if s in g.symbols and g.symbols[s].lineno > 0]
+    if not syms: return [], []
+    refs = _collect_seed_refs(seed_path, syms)
+    if not refs: return [], []
+    seed_nbs = {s.node_id for s in syms if s.node_id.endswith(".ipynb")}
+    nbs = sorted(seed_nbs | {r.path for r in refs if r.path.endswith(".ipynb")})
+    tests = sorted({r.path for r in refs if r.path.endswith(".py") and (Path(r.path).name.startswith("test_") or r.path.startswith("tests/"))})
+    cmds = ([f"ship-test --file-re '({'|'.join(re.escape(Path(n).name) for n in nbs)})'"] if nbs else []) + (["pytest -q " + " ".join(tests[:10])] if tests else [])
+    return refs, cmds
+
+
 def workspace_impact(
     target: str | Path, # Repo name, package/import name, path inside repo, or `repo:symbol`
     *,
     ws_root: str | Path = ".", # Workspace root containing `catalog.yaml`
     depth: int = 3, # Maximum transitive downstream hops
+    precise: bool = True, # Refine symbol targets with `lsp_references` when available
 ) -> WorkspaceImpact:
-    "Trace local (`nbskill.impact`, if available) and downstream cross-repo impact with per-repo test commands."
+    "Trace local (`nbskill.impact` + optional LSP references) and downstream cross-repo impact with per-repo test commands."
     g = workspace_graph(ws_root)
     seed_repo, local_target = _resolve_target(g, target)
-    local_imp = None
+    local_imp, local_refs, precise_cmds = None, [], []
     if local_target and g.repos[seed_repo].path.is_dir():
         try:
             nb_impact = importlib.import_module("nbskill.graph").impact
             local_imp = nb_impact(local_target, scope=g.repos[seed_repo].path)
         except Exception: local_imp = None
+        if precise: local_refs, precise_cmds = _refine_symbol_impact(g.repos[seed_repo].path, local_target, local_imp)
     downstream = g.dependents(seed_repo, depth=depth)
     seed_node = g.repos[seed_repo]
     cmds = [f"(cd {seed_repo} && {seed_node.test_cmd})"]
-    if local_imp is not None and (local_cmds := getattr(local_imp, "suggested_commands", None)):
+    if precise_cmds: cmds = [f"(cd {seed_repo} && {c})" for c in precise_cmds]
+    elif local_imp is not None and (local_cmds := getattr(local_imp, "suggested_commands", None)):
         cmds = [f"(cd {seed_repo} && {c})" for c in local_cmds]
     cmds += [f"(cd {h.repo} && {h.test_cmd})" for h in downstream]
-    return WorkspaceImpact(target=str(target), seed_repo=seed_repo, downstream=downstream, local_impact=local_imp, commands=cmds)
+    return WorkspaceImpact(target=str(target), seed_repo=seed_repo, downstream=downstream, local_impact=local_imp,
+        local_refs=local_refs, commands=cmds)
