@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+_docs/
+.pytest_cache/
+.ruff_cache/
+.coverage
+ty-baseline.json

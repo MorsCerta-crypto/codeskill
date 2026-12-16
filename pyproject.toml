@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codeskill"
+dynamic = ["version"]
+description = "Cross-repo code analysis, type checking, API diffing, git evolution, and workspace impact for AI coding agents"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+keywords = ["pyskills", "static-analysis", "ty", "griffe", "architecture"]
+dependencies = [
+    "fastcore>=2.2.0",
+    "fastgit>=0.1.6",
+    "griffe>=1.0",
+    "pyskills>=0.0.40",
+    "pyyaml>=6,<7",
+    "ty>=1.0",
+]
+
+[project.entry-points.pyskills]
+"codeskill.skill" = "codeskill.skill"
+
+[tool.setuptools.dynamic]
+version = {attr = "codeskill.__version__"}
+
+[tool.setuptools.packages.find]
+include = ["codeskill"]
+
+[tool.fastship]
+branch = "main"
+release = "tag"
+
+[dependency-groups]
+dev = [
+    "fastaistyle>=0.0.25",
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
