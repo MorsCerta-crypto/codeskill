@@ -19,6 +19,15 @@ dependencies = [
     "ty>=1.0",
 ]
 
+[project.optional-dependencies]
+quality = [
+    "coverage>=7.6",
+    "pytest-cov>=6.0",
+    "diff-cover>=9.0",
+    "tach>=0.20",
+    "mutmut>=3.0",
+]
+
 [project.entry-points.pyskills]
 "codeskill.skill" = "codeskill.skill"
 

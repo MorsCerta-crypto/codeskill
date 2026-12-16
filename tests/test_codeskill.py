@@ -138,6 +138,10 @@ repositories:
 
 
 def test_public_pyskill_surface():
-    assert cs.__all__ == ["type_check", "api_diff", "git_hotspots", "temporal_coupling", "workspace_graph", "workspace_impact"]
+    expected = ["type_check", "api_diff", "git_hotspots", "temporal_coupling", "workspace_graph", "workspace_impact", "lsp_definition",
+        "lsp_references", "lsp_hover", "lsp_rename_preview", "lsp_close", "rename_symbol", "run_coverage", "tests_for_lines",
+        "diff_coverage", "boundary_check", "mutate_diff"]
+    assert cs.__all__ == expected
     rendered = str(doc(cs))
-    assert "type_check" in rendered and "workspace_impact" in rendered
+    for nm in ("type_check", "workspace_impact", "lsp_definition", "rename_symbol", "tests_for_lines", "boundary_check"):
+        assert nm in rendered

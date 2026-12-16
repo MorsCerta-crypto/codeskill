@@ -78,15 +78,21 @@ def line_addr(
     lineno: int, # 1-based line number (cell-local for `.ipynb`)
     cell_no: int | None = None, # 1-based notebook cell index across all cells
     cache: dict | None = None, # Optional call-scoped cache mapping `Path` to parsed lines/cells
+    cell_id: str | None = None, # Optional notebook cell id (exact or unique prefix)
 ) -> tuple[str, str]:
     "Return `(cell_id, lnhash)` for `path` at `lineno`."
     p = Path(path)
     if lineno < 1 or not p.is_file(): return "", ""
     try:
-        if p.suffix == ".ipynb" and cell_no is not None:
+        if p.suffix == ".ipynb" and (cell_no is not None or cell_id is not None):
             cells = _cached_nb_cells(p, cache)
-            if not (1 <= cell_no <= len(cells)): return "", ""
-            cid, lines = cells[cell_no - 1]
+            if cell_no is not None:
+                if not (1 <= cell_no <= len(cells)): return "", ""
+                cid, lines = cells[cell_no - 1]
+            else:
+                hits = [(c, lns) for c, lns in cells if c == cell_id] or [(c, lns) for c, lns in cells if c.startswith(cell_id)]
+                if len(hits) != 1: return "", ""
+                cid, lines = hits[0]
             return cid, lnhash(lineno, lines[lineno - 1]) if lineno <= len(lines) else ""
         lines = _cached_lines(p, cache)
         return "", lnhash(lineno, lines[lineno - 1]) if lineno <= len(lines) else ""
