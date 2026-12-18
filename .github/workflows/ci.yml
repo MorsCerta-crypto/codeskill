@@ -1,0 +1,24 @@
+name: CI
+'on':
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    uses: MorsCerta-crypto/ease-workflows/.github/workflows/ci.yml@v2.1.0
+    with:
+      kind: python
+      pypi_index_url: 'https://pypi.ease-ai.de/simple/'
+      pytest_args: '-q tests'
+    secrets:
+      pypi_password: ${{ secrets.EASE_PYPI_PASSWORD }}
