@@ -69,8 +69,11 @@ cov = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "coverage" },
+    { name = "diff-cover" },
     { name = "fastaistyle" },
     { name = "pytest" },
+    { name = "pytest-cov" },
 ]
 
 [package.metadata]
@@ -89,8 +92,11 @@ provides-extras = ["cov"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "coverage", specifier = ">=7.6" },
+    { name = "diff-cover", specifier = ">=9.0" },
     { name = "fastaistyle", specifier = ">=0.0.25" },
     { name = "pytest", specifier = ">=9.2.0" },
+    { name = "pytest-cov", specifier = ">=6.0" },
 ]
 
 [[package]]
