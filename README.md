@@ -16,3 +16,5 @@ Cross-repository static analysis, LSP navigation and atomic renames, public API 
 ```python
 from codeskill.skill import *
 ```
+
+Results display a short status and up to ten detail lines. `str`, `repr`, and notebook display use the same bounded view and mark truncation. Use `result.render(limit=3)` for a smaller view or `result.render(limit=None)` for the full text. Fields such as `.issues`, `.changes`, `.edits`, and `.local_refs` retain all records. Symbol-location results remain list-compatible, including indexing and iteration. Failed coverage runs show the end of the captured log; `.output` retains the full log.

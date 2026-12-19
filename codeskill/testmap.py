@@ -1,5 +1,7 @@
 'Line-to-test mapping via `coverage.py` dynamic contexts (`CoverageData.contexts_by_lineno`) and diff coverage via `diff-cover` with `lnhash` addresses.'
 
+from .results import CodeResult
+
 import json, os, subprocess, sys, tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -9,25 +11,27 @@ from ._util import git_root, line_addr, project_root, read_pyproject, rel_path, 
 __all__ = ["CoverageRun", "LineTests", "UncoveredLine", "DiffCoverageReport", "run_coverage", "tests_for_lines", "diff_coverage"]
 
 
-@dataclass
-class CoverageRun:
+@dataclass(repr=False)
+class CoverageRun(CodeResult):
     "Result of running `pytest` with per-test coverage contexts."
+    _tail = True
     root: str
     ok: bool
     cov_db: Path
     cov_xml: Path | None = None
     output: str = ""
 
-    def __str__(self) -> str:
+    def summary(self) -> str:
         st = "OK" if self.ok else "FAILED"
         xml = f", xml={self.cov_xml.name}" if self.cov_xml and self.cov_xml.is_file() else ""
         return f"Coverage {self.root} [{st}]: db={self.cov_db.name}{xml}"
 
-    def _repr_markdown_(self) -> str: return f"```text\n{self}\n```"
+    def _text(self): return self.summary() + ('\n' + self.output if not self.ok else '')
 
 
-@dataclass
-class LineTests:
+
+@dataclass(repr=False)
+class LineTests(CodeResult):
     "Tests that executed a target line range according to `.coverage` dynamic contexts."
     path: str
     start_line: int
@@ -35,16 +39,15 @@ class LineTests:
     tests: list[str] = field(default_factory=list)
     by_line: dict[int, list[str]] = field(default_factory=dict)
 
-    def __str__(self) -> str:
+    def _text(self) -> str:
         span = f"{self.start_line}" if self.start_line == self.end_line else f"{self.start_line}-{self.end_line}"
         head = f"{self.path}:{span} -> {len(self.tests)} test(s)"
         return head if not self.tests else head + "\n" + "\n".join(f"  {t}" for t in self.tests)
 
-    def _repr_markdown_(self) -> str: return f"```text\n{self}\n```"
 
 
-@dataclass
-class UncoveredLine:
+@dataclass(repr=False)
+class UncoveredLine(CodeResult):
     "Single changed line without test coverage, enriched with `lnhash`."
     path: str
     lineno: int
@@ -54,11 +57,11 @@ class UncoveredLine:
     @property
     def addr(self) -> str: return f"{self.path}:{self.lnhash}" if self.lnhash else f"{self.path}:{self.lineno}"
 
-    def __str__(self) -> str: return f"{self.addr}  {self.preview}" if self.preview else self.addr
+    def _text(self) -> str: return f"{self.addr}  {self.preview}" if self.preview else self.addr
 
 
-@dataclass
-class DiffCoverageReport:
+@dataclass(repr=False)
+class DiffCoverageReport(CodeResult):
     "Diff-scoped test coverage report from `diff-cover`."
     root: str
     base: str
@@ -76,11 +79,10 @@ class DiffCoverageReport:
         gate = f", fail_under={self.fail_under}%" if self.fail_under is not None else ""
         return f"{self.root} diff coverage (vs {self.base}): {self.percent_covered:.1f}% ({self.total_lines - len(self.uncovered)}/{self.total_lines} lines{gate})"
 
-    def __str__(self) -> str:
+    def _text(self) -> str:
         if not self.uncovered: return self.summary()
-        return self.summary() + "\n" + "\n".join(f"  {u}" for u in self.uncovered)
+        return self.summary() + "\n" + "\n".join(f"  {u.render(limit=None)}" for u in self.uncovered)
 
-    def _repr_markdown_(self) -> str: return f"```text\n{self}\n```"
 
 
 def _infer_package(root: Path) -> str:

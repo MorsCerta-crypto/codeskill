@@ -1,6 +1,7 @@
 'Public API breaking-change detection between Git revisions via `griffe` with Fastship stale-export checks.'
 
-from collections import Counter
+from .results import CodeResult
+
 from dataclasses import dataclass, field
 from pathlib import Path
 import griffe
@@ -10,8 +11,8 @@ from ._util import generated_owner_path, git_root, line_addr, project_root, read
 __all__ = ["ApiChange", "ApiDiffReport", "api_diff"]
 
 
-@dataclass
-class ApiChange:
+@dataclass(repr=False)
+class ApiChange(CodeResult):
     "Single public API breaking change detected by `griffe`."
     kind: str
     object_path: str
@@ -27,13 +28,13 @@ class ApiChange:
         if self.lnhash: return f"{self.location}:{self.lnhash}"
         return f"{self.location}:{self.lineno}" if self.lineno else self.location
 
-    def __str__(self) -> str:
+    def _text(self) -> str:
         detail = f" ({self.old_value} -> {self.new_value})" if self.old_value or self.new_value else ""
         return f"{self.addr} [{self.kind}] {self.object_path}{detail}"
 
 
-@dataclass
-class ApiDiffReport:
+@dataclass(repr=False)
+class ApiDiffReport(CodeResult):
     "Public API breaking-change report comparing two revisions."
     package: str
     base: str
@@ -45,21 +46,13 @@ class ApiDiffReport:
     def ok(self) -> bool: return not self.changes and not self.stale_exports
 
     def summary(self) -> str:
-        head = f"{self.package} ({self.base}..{self.head}): {len(self.changes)} breaking change(s)"
-        if self.stale_exports: head += f", {len(self.stale_exports)} stale export(s)"
-        lines = [head]
-        if self.stale_exports: lines.append("  stale exports: " + ", ".join(self.stale_exports))
-        if self.changes:
-            by_kind = Counter(c.kind for c in self.changes).most_common(10)
-            lines.append("  kinds: " + ", ".join(f"{k} ({n})" for k, n in by_kind))
-        return "\n".join(lines)
+        return f'{self.package} ({self.base}..{self.head}): {len(self.changes)} breaking change(s), {len(self.stale_exports)} stale export(s)'
 
-    def __str__(self) -> str:
-        lines = [self.summary()]
-        lines.extend(f"  {c}" for c in self.changes)
-        return "\n".join(lines)
+    def _text(self) -> str:
+        lines = [self.summary(), *(f'  stale export: {p}' for p in self.stale_exports)]
+        lines.extend(f'  {c.render(limit=None)}' for c in self.changes)
+        return '\n'.join(lines)
 
-    def _repr_markdown_(self) -> str: return f"```text\n{self}\n```"
 
 
 def _resolve_package(pkg_or_path: str | Path) -> tuple[Path, str]:

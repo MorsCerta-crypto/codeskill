@@ -1,5 +1,7 @@
 'Git churn-by-complexity hotspots and temporal co-change coupling via `fastgit` and `ruff` / Python AST.'
 
+from .results import CodeResult
+
 import ast, itertools, json, re, subprocess
 from collections import Counter
 from dataclasses import dataclass, field
@@ -16,8 +18,8 @@ _RUFF_CC_RE = re.compile(r"^`(?P<sym>[^`]+)` is too complex \((?P<cc>\d+) > \d+\
 _BRANCH_NODES = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.With, ast.AsyncWith, ast.IfExp)
 
 
-@dataclass
-class FileHotspot:
+@dataclass(repr=False)
+class FileHotspot(CodeResult):
     "Single file ranked by commit churn times cyclomatic complexity."
     path: str
     churn: int
@@ -25,29 +27,25 @@ class FileHotspot:
     top_symbol: str = ""
     score: int = 0
 
-    def __str__(self) -> str:
+    def _text(self) -> str:
         sym = f" ({self.top_symbol})" if self.top_symbol else ""
         return f"{self.path}: score={self.score} churn={self.churn} cc={self.max_complexity}{sym}"
 
 
-@dataclass
-class HotspotReport:
+@dataclass(repr=False)
+class HotspotReport(CodeResult):
     "Churn-by-complexity hotspots over a git history window."
     root: str
     since: str
     hotspots: list[FileHotspot] = field(default_factory=list)
 
-    def summary(self) -> str:
-        lines = [f"{self.root} hotspots (since {self.since}, top {len(self.hotspots)}):"]
-        lines.extend(f"  {h}" for h in self.hotspots)
-        return "\n".join(lines)
+    def summary(self) -> str: return f'{self.root} hotspots (since {self.since}): {len(self.hotspots)} file(s)'
 
-    def __str__(self) -> str: return self.summary()
-    def _repr_markdown_(self) -> str: return f"```text\n{self}\n```"
+    def _text(self): return '\n'.join([self.summary(), *(h.render(limit=None) for h in self.hotspots)])
 
 
-@dataclass
-class CoupledPair:
+@dataclass(repr=False)
+class CoupledPair(CodeResult):
     "Two files frequently modified in the same commits."
     file_a: str
     file_b: str
@@ -56,12 +54,12 @@ class CoupledPair:
     commits_b: int
     ratio: float
 
-    def __str__(self) -> str:
+    def _text(self) -> str:
         return f"{self.file_a} <-> {self.file_b}: {self.cochanges} co-changes (ratio={self.ratio:.2f}, {self.commits_a}/{self.commits_b})"
 
 
-@dataclass
-class CouplingReport:
+@dataclass(repr=False)
+class CouplingReport(CodeResult):
     "Temporal coupling pairs over a git history window."
     root: str
     since: str
@@ -70,12 +68,9 @@ class CouplingReport:
     commits_skipped: int = 0
 
     def summary(self) -> str:
-        head = f"{self.root} temporal coupling (since {self.since}, {self.commits_analyzed} commits, {self.commits_skipped} bulk skipped):"
-        if not self.pairs: return head + "\n  (no coupled pairs above threshold)"
-        return head + "\n" + "\n".join(f"  {p}" for p in self.pairs)
+        return f'{self.root} coupling (since {self.since}): {len(self.pairs)} pair(s), {self.commits_analyzed} commits, {self.commits_skipped} bulk skipped'
 
-    def __str__(self) -> str: return self.summary()
-    def _repr_markdown_(self) -> str: return f"```text\n{self}\n```"
+    def _text(self): return '\n'.join([self.summary(), *(p.render(limit=None) for p in self.pairs)])
 
 
 def _fn_complexity(node: ast.AST) -> int:

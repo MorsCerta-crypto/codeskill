@@ -1,5 +1,7 @@
 'Atomic semantic symbol refactoring combining LSP `WorkspaceEdit` plans with notebook Markdown and doc backtick updates.'
 
+from .results import CodeResult
+
 import difflib, json, os, re, subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,8 +15,8 @@ _SKIP_DOC_FILES = {"changelog.md", "history.md"}
 _SKIP_DOC_DIRS = {"archive"}
 
 
-@dataclass
-class DocEdit:
+@dataclass(repr=False)
+class DocEdit(CodeResult):
     "Single backticked symbol reference replacement in a Markdown doc or notebook Markdown cell."
     path: str
     lineno: int
@@ -28,11 +30,11 @@ class DocEdit:
         loc = f"{self.path}#{self.cell_id}" if self.cell_id else self.path
         return f"{loc}:{self.lnhash}" if self.lnhash else f"{loc}:{self.lineno}"
 
-    def __str__(self) -> str: return f"{self.addr} `{self.old_text}` -> `{self.new_text}`"
+    def _text(self) -> str: return f"{self.addr} `{self.old_text}` -> `{self.new_text}`"
 
 
-@dataclass
-class RefactorPlan:
+@dataclass(repr=False)
+class RefactorPlan(CodeResult):
     "Combined code (LSP) and documentation backtick rename plan, applied only when `dry_run=False`."
     root: Path
     old_name: str
@@ -54,8 +56,7 @@ class RefactorPlan:
         exp = ", ship-export run" if self.exported else ""
         return f"[{state}] Rename `{self.old_name}` -> `{self.new_name}`: {len(self.code_edits)} code + {len(self.doc_edits)} doc edit(s) across {len(self.files)} file(s){exp}"
 
-    def __str__(self) -> str: return self.summary() + ("\n" + self.diff if self.diff else "")
-    def _repr_markdown_(self) -> str: return f"```diff\n{self}\n```" if self.diff else f"```text\n{self}\n```"
+    def _text(self) -> str: return self.summary() + ("\n" + self.diff if self.diff else "")
 
 
 def _doc_backtick_re(old_name: str) -> re.Pattern:

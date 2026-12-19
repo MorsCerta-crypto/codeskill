@@ -1,5 +1,7 @@
 'Multi-repository dependency graphs and downstream impact tracing via `catalog.yaml` and `[tool.uv.sources]`.'
 
+from .results import CodeResult
+
 import importlib, json, re
 from collections import deque
 from dataclasses import dataclass, field
@@ -13,8 +15,8 @@ __all__ = ["RepoNode", "WorkspaceEdge", "WorkspaceGraph", "DownstreamHit", "Work
 _DEP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
-@dataclass
-class RepoNode:
+@dataclass(repr=False)
+class RepoNode(CodeResult):
     "Metadata for one repository in a multi-repo workspace."
     name: str
     path: Path
@@ -26,17 +28,21 @@ class RepoNode:
     rollout_wave: int | None = None
     public: bool = False
 
+    def _text(self): return f'{self.name} ({self.kind}): {self.path}'
 
-@dataclass
-class WorkspaceEdge:
+
+@dataclass(repr=False)
+class WorkspaceEdge(CodeResult):
     "Directed dependency `src` depends on `dst`."
     src: str
     dst: str
     kind: str # `gh_app`, `uv_source`, `pyproject`, or `downstream_smoke`
 
+    def _text(self): return f'{self.src} depends on {self.dst} ({self.kind})'
 
-@dataclass
-class WorkspaceGraph:
+
+@dataclass(repr=False)
+class WorkspaceGraph(CodeResult):
     "Multi-repository dependency graph built from `catalog.yaml` and local `pyproject.toml` files."
     ws_root: Path
     repos: dict[str, RepoNode] = field(default_factory=dict)
@@ -75,12 +81,11 @@ class WorkspaceGraph:
         if hubs: lines.append("  top hubs: " + ", ".join(f"{r} ({n} dependents)" for r, n in hubs))
         return "\n".join(lines)
 
-    def __str__(self) -> str: return self.summary()
-    def _repr_markdown_(self) -> str: return f"```text\n{self}\n```"
+    def _text(self) -> str: return self.summary()
 
 
-@dataclass
-class DownstreamHit:
+@dataclass(repr=False)
+class DownstreamHit(CodeResult):
     "Affected downstream repository in a workspace impact trace."
     repo: str
     hop: int
@@ -88,11 +93,11 @@ class DownstreamHit:
     kind: str
     test_cmd: str
 
-    def __str__(self) -> str: return f"  [{self.hop}] {self.repo} ({self.kind} via {self.via}) -> {self.test_cmd}"
+    def _text(self) -> str: return f"  [{self.hop}] {self.repo} ({self.kind} via {self.via}) -> {self.test_cmd}"
 
 
-@dataclass
-class WorkspaceImpact:
+@dataclass(repr=False)
+class WorkspaceImpact(CodeResult):
     "Combined local (`nbskill.impact` + optional LSP references) and cross-repo blast radius."
     target: str
     seed_repo: str
@@ -101,23 +106,22 @@ class WorkspaceImpact:
     local_refs: list[LspLocation] = field(default_factory=list)
     commands: list[str] = field(default_factory=list)
 
-    def __str__(self) -> str:
+    def _text(self) -> str:
         lines = [f"Workspace impact for `{self.target}` (seed: {self.seed_repo}, {len(self.downstream)} downstream repo(s)):"]
         if self.local_refs:
             lines.append(f"Local LSP references ({len(self.local_refs)}):")
-            lines.extend(f"  {r}" for r in self.local_refs[:15])
+            lines.extend(f"  {r.render(limit=None)}" for r in self.local_refs)
         elif self.local_impact is not None:
             lines.append("Local impact:")
-            lines.extend(f"  {ln}" for ln in str(self.local_impact).splitlines()[:15])
+            lines.extend(f"  {ln}" for ln in str(self.local_impact).splitlines())
         if self.downstream:
             lines.append("Downstream repos:")
-            lines.extend(str(h) for h in self.downstream)
+            lines.extend(h.render(limit=None) for h in self.downstream)
         if self.commands:
             lines.append("Suggested commands:")
             lines.extend(f"  {c}" for c in self.commands)
         return "\n".join(lines)
 
-    def _repr_markdown_(self) -> str: return f"```text\n{self}\n```"
 
 
 def _find_workspace_root(ws_root: str | Path) -> Path:

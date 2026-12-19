@@ -1,5 +1,7 @@
 'Fast `.py` and `.ipynb` type diagnostics via `ty check` with `lnhash` addresses and diff/baseline filtering.'
 
+from .results import CodeResult
+
 import ast, json, os, re, subprocess
 from collections import Counter
 from dataclasses import dataclass, field
@@ -24,8 +26,8 @@ Textarea Tfoot Th Thead Time Title Tr Track U Ul Var Video Wbr Path G Circle Rec
 Symbol Defs Text Tspan ClipPath LinearGradient RadialGradient Stop Filter Mask Pattern ForeignObject""".split())
 
 
-@dataclass
-class TypeIssue:
+@dataclass(repr=False)
+class TypeIssue(CodeResult):
     "Single diagnostic reported by `ty check`, enriched with `exhash`-compatible `lnhash`."
     path: str
     lineno: int
@@ -42,11 +44,11 @@ class TypeIssue:
         loc = f"{self.path}#{self.cell_id}" if self.cell_id else self.path
         return f"{loc}:{self.lnhash}" if self.lnhash else f"{loc}:{self.lineno}"
 
-    def __str__(self) -> str: return f"{self.addr} [{self.severity}:{self.rule}] {self.message}"
+    def _text(self) -> str: return f"{self.addr} [{self.severity}:{self.rule}] {self.message}"
 
 
-@dataclass
-class TypeReport:
+@dataclass(repr=False)
+class TypeReport(CodeResult):
     "Result of `type_check`, separating active (in-diff/baseline) diagnostics from legacy counts."
     scope: str
     issues: list[TypeIssue] = field(default_factory=list)
@@ -69,11 +71,6 @@ class TypeReport:
         if self.filtered_out: head += f", {self.filtered_out} legacy filtered ({self.total_issues} total)"
         if self.noise_filtered: head += f" [{self.noise_filtered} framework/duplicate noise hidden]"
         lines = [head]
-        if self.issues:
-            by_rule = Counter(i.rule for i in self.issues).most_common(10)
-            by_file = Counter(i.path for i in self.issues).most_common(10)
-            lines.append("  active rules: " + ", ".join(f"{r} ({n})" for r, n in by_rule))
-            lines.append("  active files: " + ", ".join(f"{f} ({n})" for f, n in by_file))
         if include_legacy and self.filtered_out:
             active_set = {id(i) for i in self.issues}
             legacy = [i for i in self.all_issues if id(i) not in active_set]
@@ -81,12 +78,11 @@ class TypeReport:
             lines.append("  legacy rules: " + ", ".join(f"{r} ({n})" for r, n in by_rule))
         return "\n".join(lines)
 
-    def __str__(self) -> str:
+    def _text(self) -> str:
         head = self.summary(include_legacy=False)
         if not self.issues: return head
-        return head + "\n" + "\n".join(f"  {i}" for i in self.issues)
+        return head + "\n" + "\n".join(f"  {i.render(limit=None)}" for i in self.issues)
 
-    def _repr_markdown_(self) -> str: return f"```text\n{self}\n```"
 
 
 def _parse_ty_line(line: str, cwd: Path, root: Path, cache: dict | None = None) -> TypeIssue | None:

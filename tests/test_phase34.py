@@ -99,3 +99,8 @@ def test_coverage_line_map_and_diff_coverage(tmp_path):
     dc = tm_mod.diff_coverage(repo, base="HEAD")
     assert not dc.ok and dc.total_lines >= 1
     assert any(u.path == "covdemo/mathops.py" and u.lineno == 5 and u.lnhash.startswith("5|") for u in dc.uncovered)
+
+    (tests / 'test_math.py').write_text('from covdemo.mathops import add\ndef test_add(): assert add(2, 3) == 6\n')
+    failed = tm_mod.run_coverage(repo)
+    assert not failed.ok and 'assert 5 == 6' in repr(failed)
+    assert failed.output in failed.render(limit=None)

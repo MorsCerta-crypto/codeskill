@@ -1,12 +1,14 @@
 'Thin JSON-RPC stdio Language Server Protocol client (`ty server`, `rust-analyzer`, `typescript-language-server`) with `.ipynb` notebook sync and `lnhash` addresses.'
 
+from .results import CodeResult
+
 import atexit, difflib, json, os, subprocess, threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 from ._util import line_addr, project_root, rel_path, resolve_tool
 
-__all__ = ["LspLocation", "LspHover", "TextEdit", "RenamePlan", "lsp_definition", "lsp_references", "lsp_hover",
+__all__ = ["LspLocation", "LspLocations", "LspHover", "TextEdit", "RenamePlan", "lsp_definition", "lsp_references", "lsp_hover",
     "lsp_rename_preview", "lsp_close"]
 
 _SERVERS = dict(python=("ty", ("server",), "python", "Install `ty` (e.g. `uv tool install ty`)."),
@@ -18,8 +20,8 @@ _SKIP_DIRS = {".git", ".venv", "__pycache__", "node_modules", "_docs", "_proc", 
 _SESSIONS = {}
 
 
-@dataclass
-class LspLocation:
+@dataclass(repr=False)
+class LspLocation(CodeResult):
     "Resolved symbol location returned by a language server, with `exhash`-compatible `lnhash`."
     path: str
     lineno: int
@@ -35,13 +37,18 @@ class LspLocation:
         loc = f"{self.path}#{self.cell_id}" if self.cell_id else self.path
         return f"{loc}:{self.lnhash}" if self.lnhash else f"{loc}:{self.lineno}"
 
-    def __str__(self) -> str:
+    def _text(self) -> str:
         tail = f"  {self.preview}" if self.preview else ""
         return f"{self.addr} (col {self.col}){tail}"
 
 
-@dataclass
-class LspHover:
+class LspLocations(CodeResult, list):
+    "List-compatible symbol locations with a bounded display."
+    def _text(self): return '\n'.join([f'{len(self)} location(s)', *(loc.render(limit=None) for loc in self)])
+
+
+@dataclass(repr=False)
+class LspHover(CodeResult):
     "Resolved type and documentation hover returned by a language server."
     path: str
     lineno: int
@@ -55,12 +62,11 @@ class LspHover:
         loc = f"{self.path}#{self.cell_id}" if self.cell_id else self.path
         return f"{loc}:{self.lnhash}" if self.lnhash else f"{loc}:{self.lineno}"
 
-    def __str__(self) -> str: return f"{self.addr}\n{self.contents}"
-    def _repr_markdown_(self) -> str: return f"```text\n{self}\n```"
+    def _text(self) -> str: return f"{self.addr}\n{self.contents}"
 
 
-@dataclass
-class TextEdit:
+@dataclass(repr=False)
+class TextEdit(CodeResult):
     "Single 1-based text replacement from a language server `WorkspaceEdit`."
     path: str
     start_line: int
@@ -76,11 +82,11 @@ class TextEdit:
         loc = f"{self.path}#{self.cell_id}" if self.cell_id else self.path
         return f"{loc}:{self.lnhash}" if self.lnhash else f"{loc}:{self.start_line}"
 
-    def __str__(self) -> str: return f"{self.addr} (col {self.start_col}-{self.end_col}) -> {self.new_text!r}"
+    def _text(self) -> str: return f"{self.addr} (col {self.start_col}-{self.end_col}) -> {self.new_text!r}"
 
 
-@dataclass
-class RenamePlan:
+@dataclass(repr=False)
+class RenamePlan(CodeResult):
     "Preview of a semantic multi-file rename computed by a language server (nothing written)."
     root: Path
     new_name: str
@@ -96,11 +102,10 @@ class RenamePlan:
 
     def summary(self) -> str: return f"Rename -> `{self.new_name}`: {len(self.edits)} edit(s) across {len(self.files)} file(s)"
 
-    def __str__(self) -> str:
+    def _text(self) -> str:
         if not self.edits: return f"No rename edits produced for `{self.new_name}`."
-        return self.summary() + ("\n" + self.diff if self.diff else "\n" + "\n".join(f"  {e}" for e in self.edits))
+        return self.summary() + ("\n" + self.diff if self.diff else "\n" + "\n".join(f"  {e.render(limit=None)}" for e in self.edits))
 
-    def _repr_markdown_(self) -> str: return f"```diff\n{self}\n```" if self.diff else f"```text\n{self}\n```"
 
 
 def _uri_to_path_cell(uri: str) -> tuple[Path, str]:
@@ -267,10 +272,10 @@ def _line_text(path: Path, lineno: int, cell_id: str, cache: dict) -> str:
     return lines[lineno - 1].strip()[:120] if 1 <= lineno <= len(lines) else ""
 
 
-def _parse_locations(raw, root: Path) -> list[LspLocation]:
-    if not raw: return []
+def _parse_locations(raw, root: Path) -> LspLocations:
+    if not raw: return LspLocations()
     items = raw if isinstance(raw, list) else [raw]
-    cache, line_cache, out = {}, {}, []
+    cache, line_cache, out = {}, {}, LspLocations()
     for item in items:
         uri = item.get("targetUri") or item.get("uri", "")
         rng = item.get("targetSelectionRange") or item.get("targetRange") or item.get("range", {})
@@ -333,7 +338,7 @@ def lsp_definition(
     *,
     cell_id: str | None = None, # Notebook cell id (required for `.ipynb`)
     timeout: float = 15.0, # LSP request timeout in seconds
-) -> list[LspLocation]:
+) -> LspLocations:
     "Resolve semantic symbol definition(s) via the language server (`ty server`, `rust-analyzer`, `typescript-language-server`)."
     sess, p = _get_session(path)
     uri = sess.ensure_open(p, cell_id)
@@ -350,7 +355,7 @@ def lsp_references(
     include_declaration: bool = False, # Include the symbol's own declaration
     include_notebooks: bool = True, # Sync project `.ipynb` files into `ty server` before querying
     timeout: float = 15.0, # LSP request timeout in seconds
-) -> list[LspLocation]:
+) -> LspLocations:
     "Find type-resolved references across the project (including `.ipynb` cells for Python) with `lnhash` addresses."
     sess, p = _get_session(path)
     if include_notebooks: sess.ensure_workspace_notebooks()
