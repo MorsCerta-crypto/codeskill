@@ -61,6 +61,49 @@ def test_type_check_diff_and_notebook(tmp_path):
     assert any(i.path == "box.py" for i in raw_rep.issues) and raw_rep.noise_filtered == 0
 
 
+def test_type_check_fastship_and_editables(tmp_path):
+    ext = tmp_path / "extpkg"
+    (ext / "extpkg").mkdir(parents=True)
+    (ext / "extpkg" / "__init__.py").write_text("""def patch(f=None, **kw): return f if f else (lambda g: g)
+class Base: pass
+class Child(Base): pass
+@patch
+def ext_m(self: Base) -> int: return 1
+@patch(cls_method=True)
+def from_x(cls: Child) -> Child: return cls()
+""")
+
+    repo = _init_repo(tmp_path, "fsapp")
+    (repo / "pyproject.toml").write_text('[project]\nname = "fsapp"\ndependencies = ["extpkg"]\n[tool.fastship]\nlib_path = "src"\n')
+    sp = repo / ".venv" / "lib" / "python3.13" / "site-packages"
+    (repo / ".venv" / "bin").mkdir(parents=True)
+    (repo / ".venv" / "bin" / "python").write_text("")
+    di = sp / "extpkg-0.1.0.dist-info"
+    di.mkdir(parents=True)
+    (sp / "__editable__.extpkg-0.1.0.pth").write_text("import __editable___extpkg_finder; __editable___extpkg_finder.install()\n")
+    (di / "direct_url.json").write_text(json.dumps({"url": ext.as_uri(), "dir_info": {"editable": True}}))
+    (di / "top_level.txt").write_text("extpkg\n")
+    (sp / "wheelpkg").mkdir(parents=True)
+    (sp / "wheelpkg" / "__init__.py").write_text("def patch(f): return f\nclass W: pass\n@patch\ndef wm(self: W) -> int: return 1\n")
+    (repo / "src").mkdir()
+    (repo / "src" / "helper.py").write_text("def hi() -> int: return 1\n")
+    (repo / "ship" / "sub").mkdir(parents=True)
+    cells = [
+        dict(cell_type="code", id="c1", metadata={}, outputs=[], execution_count=None, source=["#| default_exp sub.mod\n"]),
+        dict(cell_type="code", id="c2", metadata={"nbdev": {"export": "true"}}, outputs=[], execution_count=None,
+            source=["from extpkg import Child\nfrom wheelpkg import W\nfrom ..helper import hi\nChild.from_x()\nChild().ext_m()\nW().wm()\n"]),
+        dict(cell_type="code", id="c3", metadata={}, outputs=[], execution_count=None, source=["#| eval: false\nmissing_demo_var + 1\n"]),
+        dict(cell_type="code", id="c4", metadata={}, outputs=[], execution_count=None, source=["async def f(): return 1\n[await f() for _ in range(1)]\n"]),
+        dict(cell_type="code", id="c5", metadata={"nbdev": {"export": "true"}}, outputs=[], execution_count=None, source=["from ..nope import bad\n"])]
+    (repo / "ship" / "sub" / "mod.ipynb").write_text(json.dumps(dict(nbformat=4, nbformat_minor=5, metadata={}, cells=cells)))
+
+    rep = cs.type_check(repo / "ship", all_issues=True)
+    raw = cs.type_check(repo / "ship", all_issues=True, raw=True)
+    assert [(i.cell_id, i.rule) for i in rep.issues] == [("c5", "import-not-found")]
+    assert {(i.cell_id, i.rule) for i in raw.issues} >= {("c2", "missing-attribute"), ("c2", "import-not-found"), ("c3", "unresolved-reference"), ("c4", "invalid-syntax"), ("c5", "import-not-found")}
+    assert all("Cannot resolve imported module `extpkg`" not in i.message for i in raw.issues)
+
+
 def test_api_diff_breaking_and_stale(tmp_path):
     repo = _init_repo(tmp_path, "apidemo")
     (repo / "pyproject.toml").write_text('[project]\nname = "apidemo"\nversion = "0.1.0"\n')
