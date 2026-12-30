@@ -20,7 +20,7 @@ dependencies = ["codeskill>=0.0.4"]
 codeskill = { git = "https://github.com/MorsCerta-crypto/codeskill.git", tag = "v0.0.4" }
 ```
 
-For line-to-test coverage mapping (`run_coverage`, `tests_for_lines`, `diff_coverage`), install the optional `cov` extra (`codeskill[cov]`).
+For line-to-test coverage mapping ([`run_coverage`](https://MorsCerta-crypto.github.io/codeskill/testmap.html#run_coverage), [`tests_for_lines`](https://MorsCerta-crypto.github.io/codeskill/testmap.html#tests_for_lines), [`diff_coverage`](https://MorsCerta-crypto.github.io/codeskill/testmap.html#diff_coverage)), install the optional `cov` extra (`codeskill[cov]`).
 
 `codeskill` registers `codeskill.skill` in the `pyskills` entry-point group. Load it with `from codeskill.skill import *` and read `doc(codeskill.skill)` for the complete workflow.
 
@@ -46,17 +46,17 @@ codeskill/results.py (all): 0 active
 
 ## Capabilities
 
-- `type_check`: Fast Python and Jupyter notebook type diagnostics via `ty check`, enriched with `exhash`-compatible `lnhash` addresses, diff/baseline filtering, and Fastship/`@patch`/FastHTML noise filtering.
-- `lsp_definition`, `lsp_references`, `lsp_hover`, `lsp_rename_preview`, `rename_symbol`: Thin JSON-RPC LSP client (`ty server` with `.ipynb` sync, `rust-analyzer`, TypeScript) and atomic cross-file/doc renames.
-- `api_diff`: Public API breaking-change detection between Git revisions via `griffe`, with git-based Fastship stale-export checks.
-- `git_hotspots` and `temporal_coupling`: Churn-by-complexity hotspots and co-change coupling analysis built on `fastgit` and `ruff` / Python AST, mapping Fastship exports to owning notebooks.
-- `workspace_graph` and `workspace_impact`: Multi-repository dependency and downstream test-command resolution from `catalog.yaml` and `[tool.uv.sources]`, with LSP symbol refinement.
-- `run_coverage`, `tests_for_lines`, `diff_coverage` (`codeskill[cov]`): Line-to-test lookup via `coverage.py` dynamic contexts and diff coverage via `diff-cover`.
+- [`type_check`](https://MorsCerta-crypto.github.io/codeskill/typecheck.html#type_check): Fast Python and Jupyter notebook type diagnostics via `ty check`, enriched with `exhash`-compatible `lnhash` addresses, diff/baseline filtering, and Fastship/`@patch`/FastHTML noise filtering.
+- [`lsp_definition`](https://MorsCerta-crypto.github.io/codeskill/lsp.html#lsp_definition), [`lsp_references`](https://MorsCerta-crypto.github.io/codeskill/lsp.html#lsp_references), [`lsp_hover`](https://MorsCerta-crypto.github.io/codeskill/lsp.html#lsp_hover), [`lsp_rename_preview`](https://MorsCerta-crypto.github.io/codeskill/lsp.html#lsp_rename_preview), [`rename_symbol`](https://MorsCerta-crypto.github.io/codeskill/refactor.html#rename_symbol): Thin JSON-RPC LSP client (`ty server` with `.ipynb` sync, `rust-analyzer`, TypeScript) and atomic cross-file/doc renames.
+- [`api_diff`](https://MorsCerta-crypto.github.io/codeskill/apidiff.html#api_diff): Public API breaking-change detection between Git revisions via `griffe`, with git-based Fastship stale-export checks.
+- [`git_hotspots`](https://MorsCerta-crypto.github.io/codeskill/evolution.html#git_hotspots) and [`temporal_coupling`](https://MorsCerta-crypto.github.io/codeskill/evolution.html#temporal_coupling): Churn-by-complexity hotspots and co-change coupling analysis built on `fastgit` and `ruff` / Python AST, mapping Fastship exports to owning notebooks.
+- [`workspace_graph`](https://MorsCerta-crypto.github.io/codeskill/workspace.html#workspace_graph) and [`workspace_impact`](https://MorsCerta-crypto.github.io/codeskill/workspace.html#workspace_impact): Multi-repository dependency and downstream test-command resolution from `catalog.yaml` and `[tool.uv.sources]`, with LSP symbol refinement.
+- [`run_coverage`](https://MorsCerta-crypto.github.io/codeskill/testmap.html#run_coverage), [`tests_for_lines`](https://MorsCerta-crypto.github.io/codeskill/testmap.html#tests_for_lines), [`diff_coverage`](https://MorsCerta-crypto.github.io/codeskill/testmap.html#diff_coverage) (`codeskill[cov]`): Line-to-test lookup via `coverage.py` dynamic contexts and diff coverage via `diff-cover`.
 
 ## Notebooks
 
 - `00_util.ipynb`: Root discovery, tool/Python resolution, `lnhash` addresses, Fastship owner routing, and git diff line parsing (`codeskill._util`).
-- `01_results.ipynb`: Bounded `CodeResult` display base class (`codeskill.results`).
+- `01_results.ipynb`: Bounded [`CodeResult`](https://MorsCerta-crypto.github.io/codeskill/results.html#coderesult) display base class (`codeskill.results`).
 - `02_apidiff.ipynb`: Public API breaking-change detection with `griffe` (`codeskill.apidiff`).
 - `03_evolution.ipynb`: Git churn-by-complexity hotspots and temporal coupling (`codeskill.evolution`).
 - `04_lsp.ipynb`: Stdio JSON-RPC LSP client with notebook sync (`codeskill.lsp`).
