@@ -4,7 +4,7 @@
 
 Browse the [live documentation](https://MorsCerta-crypto.github.io/codeskill/) for rendered Fastship notebook guides and API reference."""
 
-__version__ = "0.0.4"
+__version__ = "0.0.5"
 
 from .apidiff import *
 from .evolution import *
