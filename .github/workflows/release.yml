@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   release:
-    uses: MorsCerta-crypto/ease-workflows/.github/workflows/release-library.yml@v2.2.1
+    uses: MorsCerta-crypto/ease-workflows/.github/workflows/release-library.yml@v2.3.1
     with:
       packages_json: '[{"name":"codeskill","path":".","imports":["codeskill"]}]'
       pypi_index_url: 'https://pypi.ease-ai.de/simple/'
