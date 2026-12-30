@@ -1,4 +1,5 @@
 name: Release
+
 'on':
   push:
     tags: ['v[0-9]*']
@@ -9,12 +10,23 @@ permissions:
 
 jobs:
   release:
-    uses: MorsCerta-crypto/ease-workflows/.github/workflows/release-library.yml@v2.3.4
-    with:
-      packages_json: '[{"name":"codeskill","path":".","imports":["codeskill"]}]'
-      pypi_index_url: 'https://pypi.ease-ai.de/simple/'
-      s3_endpoint: 'https://fsn1.your-objectstorage.com'
-    secrets:
-      pypi_password: ${{ secrets.EASE_PYPI_PASSWORD }}
-      hetzner_s3_access_key: ${{ secrets.HETZNER_S3_ACCESS_KEY }}
-      hetzner_s3_secret_key: ${{ secrets.HETZNER_S3_SECRET_KEY }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.13.10'
+          python-version: '3.13'
+          enable-cache: false
+      - run: uv build --python 3.13 --no-sources
+      - name: Create GitHub Release
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: gh release create "$RELEASE_TAG" dist/* --verify-tag --generate-notes

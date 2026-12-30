@@ -15,10 +15,18 @@ concurrency:
 
 jobs:
   ci:
-    uses: MorsCerta-crypto/ease-workflows/.github/workflows/ci.yml@v2.3.4
-    with:
-      kind: python
-      pypi_index_url: 'https://pypi.ease-ai.de/simple/'
-      pytest_args: '-q tests'
-    secrets:
-      pypi_password: ${{ secrets.EASE_PYPI_PASSWORD }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: AnswerDotAI/workflows/ship-ci@master
+        with:
+          skip-checkout: 'true'
+          fastship: ''
+          install: |
+            uv sync --locked
+            echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Build Fastship documentation
+        run: .venv/bin/ship-docs --strict
