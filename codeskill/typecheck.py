@@ -7,7 +7,8 @@ __all__ = ['TypeIssue', 'TypeReport', 'type_check']
 
 # %% #662e13be
 from .results import CodeResult
-import ast, json, os, re, subprocess
+import ast, difflib, json, os, re, subprocess
+from fastgit import Git
 from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -23,13 +24,17 @@ _NB_LINE_RE = re.compile(
 
 _PY_LINE_RE = re.compile(r"^(?P<path>.+?):(?P<line>\d+):(?P<col>\d+): (?P<sev>error|warning|info)\[(?P<rule>[^\]]+)\] (?P<msg>.*)$")
 
-_TY_MISSING_ATTR_RE = re.compile(r"(?:Object of type|Class) `(?P<cls>[A-Za-z_]\w*)` has no attribute `(?P<attr>[A-Za-z_]\w*)`")
-
-_TY_UNION_ATTR_RE = re.compile(r"Attribute `(?P<attr>[A-Za-z_]\w*)` is not defined on `(?P<cls>[A-Za-z_]\w*)`")
+_ATTR_ERR_RES = (re.compile(r"(?:Object of type|Class) `(?P<cls>[^`]+)` has no attribute `(?P<attr>[A-Za-z_]\w*)`"),
+    re.compile(r"Unresolved attribute `(?P<attr>[A-Za-z_]\w*)` on type `(?P<cls>[^`]+)`"),
+    re.compile(r"Attribute `(?P<attr>[A-Za-z_]\w*)` is not defined on `(?P<cls>[^`]+)`"))
 
 _TY_ARG_FN_RE = re.compile(r"Argument to function `(?P<fn>[A-Za-z_]\w*)` is incorrect:")
 
+_TY_EXPECTED_FOUND_RE = re.compile(r"Expected `(?P<exp>[^`]+)`, found `(?P<got>[^`]+)`")
+
 _TY_UNRESOLVED_IMP_RE = re.compile(r"Cannot resolve imported module `(?P<mod>\.+[A-Za-z0-9_.]*)`")
+
+_NB_CLASS_DEF_RE = re.compile(r"^class\s+([A-Za-z_]\w*)\b", re.M)
 
 _NB_DEFAULT_EXP_RE = re.compile(r"^\s*#\|\s*default_exp\s+([A-Za-z0-9_.]+)", re.M)
 
@@ -119,14 +124,37 @@ def _parse_ty_line(line: str, cwd: Path, root: Path, cache: dict | None = None) 
         message=m.group("msg"), cell_id=cid, cell_idx=cell_no, lnhash=lh)
 
 # %% #b29e9a50
+def _nb_changed_lines(groot: Path, rel: str, since: str) -> dict | None:
+    try: cur, old = json.loads((groot / rel).read_text(encoding="utf-8")), json.loads(str(Git(groot).show(f"{since}:{rel}")))
+    except (OSError, ValueError): return None
+    old_cells = old.get("cells", [])
+    old_by_id = {c["id"]: "".join(c.get("source", "")).splitlines() for c in old_cells if c.get("id")}
+    old_by_idx = {i: "".join(c.get("source", "")).splitlines() for i, c in enumerate(old_cells, 1)}
+    cmap = {}
+    for idx, c in enumerate(cur.get("cells", []), 1):
+        if c.get("cell_type") != "code": continue
+        cid, new_lns = c.get("id") or "", "".join(c.get("source", "")).splitlines()
+        key, old_lns = cid or idx, old_by_id.get(cid) if (cid and old_by_id) else old_by_idx.get(idx)
+        if old_lns is None: cmap[key] = None
+        elif old_lns != new_lns:
+            lset = {ln for tag, _, _, j1, j2 in difflib.SequenceMatcher(None, old_lns, new_lns).get_opcodes() if tag in ("insert", "replace") for ln in range(j1 + 1, j2 + 1)}
+            if lset: cmap[key] = lset
+    return cmap
+
+
 def _filter_by_diff(issues: list[TypeIssue], root: Path, groot: Path, since: str) -> tuple[list, str | None]:
     changed, lines_map, untracked = changed_files_and_lines(groot, since)
     if changed is None: return issues, None
-    kept = []
+    kept, nb_cache = [], {}
     for iss in issues:
         grel = rel_path(root / iss.path, groot)
         if grel not in changed: continue
-        if grel in untracked or grel.endswith(".ipynb") or iss.lineno in lines_map.get(grel, ()): kept.append(iss)
+        if grel in untracked: kept.append(iss)
+        elif grel.endswith(".ipynb"):
+            if grel not in nb_cache: nb_cache[grel] = _nb_changed_lines(groot, grel, since)
+            cmap, key = nb_cache[grel], iss.cell_id or iss.cell_idx
+            if cmap is None or (key in cmap and (cmap[key] is None or iss.lineno in cmap[key])): kept.append(iss)
+        elif iss.lineno in lines_map.get(grel, ()): kept.append(iss)
     return kept, since
 
 # %% #9008b347
@@ -170,15 +198,52 @@ def _editable_info(py: Path | None) -> tuple[list, list]:
     return extra, list(dict.fromkeys(roots))
 
 # %% #87cd7467
+def _lit_names(node: ast.AST | None) -> set[str]:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return {t.split("=", 1)[0].strip() for t in re.split(r"[\s,]+", node.value) if t.split("=", 1)[0].strip().isidentifier()}
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return {e.value.strip() for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str) and e.value.strip().isidentifier()}
+    return set()
+
+
+def _fn_dyn_attrs(fn: ast.FunctionDef | ast.AsyncFunctionDef, include_self: bool = False) -> set[str]:
+    pos = fn.args.posonlyargs + fn.args.args
+    params, self_nm, attrs, stack = [a.arg for a in pos[1:] + fn.args.kwonlyargs], (pos[0].arg if pos else ""), set(), list(fn.body)
+    def _add_tgt(t):
+        if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == self_nm: attrs.add(t.attr)
+        elif isinstance(t, (ast.Tuple, ast.List)):
+            for e in t.elts: _add_tgt(e)
+    while stack:
+        n = stack.pop()
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)): continue
+        if isinstance(n, ast.Call) and ((isinstance(n.func, ast.Name) and n.func.id == "store_attr") or (isinstance(n.func, ast.Attribute) and n.func.attr == "store_attr")):
+            kw = {k.arg: k.value for k in n.keywords if k.arg}
+            na, ba = (n.args[0] if n.args else kw.get("names")), (kw.get("but") or (n.args[2] if len(n.args) >= 3 else None))
+            has_na = na is not None and not (isinstance(na, ast.Constant) and na.value is None)
+            attrs.update((_lit_names(na) if has_na else set(params)) - _lit_names(ba))
+            attrs.update(k for k in kw if k not in {"names", "self", "but", "cast", "store_args"})
+        elif include_self and self_nm:
+            if isinstance(n, ast.Assign):
+                for t in n.targets: _add_tgt(t)
+            elif isinstance(n, (ast.AnnAssign, ast.AugAssign)): _add_tgt(n.target)
+        stack.extend(ast.iter_child_nodes(n))
+    return attrs
+
+
+# %% #35d74eb4
 def _scan_patch_src(src: str, out: set, bases: dict):
     if "@patch" not in src and "class " not in src: return
     try: tree = ast.parse(src)
     except SyntaxError: return
     for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for cls in _patch_targets(node): out.add((cls, node.name))
-        elif isinstance(node, ast.ClassDef) and node.bases:
-            bases.setdefault(node.name, set()).update(b for el in node.bases for b in _ann_names(el))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (tgts := _patch_targets(node)):
+            extra = _fn_dyn_attrs(node, include_self=True)
+            for cls in tgts: out.update({(cls, node.name), *((cls, a) for a in extra)})
+        elif isinstance(node, ast.ClassDef):
+            if node.bases: bases.setdefault(node.name, set()).update(b for el in node.bases for b in _ann_names(el))
+            if "store_attr" in src:
+                for m in node.body:
+                    if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)): out.update((node.name, a) for a in _fn_dyn_attrs(m))
 
 # %% #bb9b2765
 @lru_cache(maxsize=256)
@@ -233,30 +298,32 @@ def _collect_patched_attrs(root: Path, cfg: dict, issues: list[TypeIssue], searc
     return out
 
 # %% #031ab110
-def _nb_cell_info(nb_path: Path, cache: dict) -> tuple[str, list]:
+def _nb_cell_info(nb_path: Path, cache: dict) -> tuple[str, list, frozenset]:
     if nb_path in cache: return cache[nb_path]
     try: nb = json.loads(nb_path.read_text(encoding="utf-8"))
     except (OSError, ValueError): nb = {}
-    default_exp, cells = "", []
+    default_exp, cells, nb_classes = "", [], set()
     nb_eval_f = str(((nb.get("metadata") or {}).get("nbdev") or {}).get("eval", "")).lower() == "false"
     for c in nb.get("cells", []):
-        if c.get("cell_type") != "code": cells.append((False, False))
+        if c.get("cell_type") != "code": cells.append((False, False, ""))
         else:
             src, cm = "".join(c.get("source", "")), (c.get("metadata") or {}).get("nbdev") or {}
             if not default_exp and (m := _NB_DEFAULT_EXP_RE.search(src)): default_exp = m.group(1)
+            if "class " in src: nb_classes.update(_NB_CLASS_DEF_RE.findall(src))
             is_exp = bool(_NB_EXPORT_RE.search(src)) or str(cm.get("export", "")).lower() not in ("", "false", "0", "none")
             eval_f = (nb_eval_f or bool(_NB_EVAL_FALSE_RE.search(src)) or str(cm.get("eval", "")).lower() == "false"
                 or bool(cm.get("skip-execution")) or "skip-execution" in (c.get("metadata") or {}).get("tags", ()))
-            cells.append((is_exp, eval_f))
-    cache[nb_path] = (default_exp, cells)
-    return default_exp, cells
+            cells.append((is_exp, eval_f, src))
+    res = (default_exp, cells, frozenset(nb_classes))
+    cache[nb_path] = res
+    return res
 
 # %% #4ea63f59
 def _is_nb_noise(iss: TypeIssue, root: Path, lib_root: Path, nb_cache: dict) -> bool:
     if not iss.path.endswith(".ipynb") or iss.cell_idx is None: return False
-    default_exp, cells = _nb_cell_info(root / iss.path, nb_cache)
+    default_exp, cells, nb_classes = _nb_cell_info(root / iss.path, nb_cache)
     if not (1 <= iss.cell_idx <= len(cells)): return False
-    is_exp, eval_f = cells[iss.cell_idx - 1]
+    is_exp, eval_f, _ = cells[iss.cell_idx - 1]
     if not is_exp and (eval_f or (iss.rule == "invalid-syntax" and "`await` outside of an asynchronous function" in iss.message)): return True
     if default_exp and iss.rule == "import-not-found" and (m := _TY_UNRESOLVED_IMP_RE.search(iss.message)):
         raw_mod, pkg_parts = m.group("mod"), default_exp.split(".")[:-1]
@@ -264,6 +331,12 @@ def _is_nb_noise(iss: TypeIssue, root: Path, lib_root: Path, nb_cache: dict) -> 
         if level - 1 > len(pkg_parts): return False
         cand = lib_root.joinpath(*(pkg_parts[:len(pkg_parts) - (level - 1)] + [p for p in raw_mod[level:].split(".") if p]))
         return cand.with_suffix(".py").is_file() or (cand / "__init__.py").is_file()
+    if default_exp and nb_classes and iss.rule == "invalid-argument-type" and (m := _TY_EXPECTED_FOUND_RE.search(iss.message)):
+        exp_mod = f"{lib_root.name}.{default_exp}" if (lib_root / "__init__.py").is_file() else default_exp
+        pat = rf"\b{re.escape(exp_mod)}\.([A-Za-z_]\w*)\b"
+        exp, got = m.group("exp"), m.group("got")
+        exp_n, got_n = (re.sub(pat, lambda x: x.group(1) if x.group(1) in nb_classes else x.group(0), t) for t in (exp, got))
+        if (exp_n != exp or got_n != got) and (exp_n == got_n or set(got_n.split(" | ")) <= set(exp_n.split(" | "))): return True
     return False
 
 # %% #3e9c7a5f
@@ -274,11 +347,30 @@ def _uses_fasthtml(cfg: dict, issues: list[TypeIssue]) -> bool:
     return any(tok in i.message for i in issues for tok in ("`FastHTML`", "`NotStr`", "`FT`"))
 
 # %% #090773d2
-def _is_framework_noise(iss: TypeIssue, patched: set, has_fasthtml: bool) -> bool:
-    if iss.rule in ("missing-attribute", "missing-union-attribute"):
-        if m := (_TY_MISSING_ATTR_RE.search(iss.message) or _TY_UNION_ATTR_RE.search(iss.message)):
-            cls, attr = m.group("cls"), m.group("attr")
-            if (cls, attr) in patched or (has_fasthtml and cls == "FastHTML"): return True
+def _enclosing_class(iss: TypeIssue, root: Path | None, nb_cache: dict | None) -> str | None:
+    if root is None: return None
+    p, cache = root / iss.path, (nb_cache if nb_cache is not None else {})
+    ckey = ("cls", p, iss.cell_idx)
+    if ckey not in cache:
+        if iss.path.endswith(".ipynb") and iss.cell_idx is not None:
+            _, cells, _ = _nb_cell_info(p, cache)
+            src = cells[iss.cell_idx - 1][2] if 1 <= iss.cell_idx <= len(cells) else ""
+        else:
+            try: src = p.read_text(encoding="utf-8", errors="replace")
+            except OSError: src = ""
+        try: tree = ast.parse(src)
+        except SyntaxError: cache[ckey] = ()
+        else: cache[ckey] = tuple((n.name, n.lineno, n.end_lineno or n.lineno) for n in ast.walk(tree) if isinstance(n, ast.ClassDef))
+    hits = [nm for nm, s, e in cache[ckey] if s <= iss.lineno <= e]
+    return hits[-1] if hits else None
+
+
+def _is_framework_noise(iss: TypeIssue, patched: set, has_fasthtml: bool, root: Path | None = None, nb_cache: dict | None = None) -> bool:
+    if iss.rule in ("missing-attribute", "missing-union-attribute") and (m := next(filter(None, (r.search(iss.message) for r in _ATTR_ERR_RES)), None)):
+        cls_expr, attr = m.group("cls"), m.group("attr")
+        parts = [p.strip().split("[", 1)[0].strip() for p in cls_expr.split("|")]
+        resolved = [(_enclosing_class(iss, root, nb_cache) or c) if c.startswith("Self@") else c for c in parts]
+        if resolved and all((c, attr) in patched or (has_fasthtml and c == "FastHTML") for c in resolved): return True
     if has_fasthtml and iss.rule == "invalid-argument-type":
         if (m := _TY_ARG_FN_RE.match(iss.message)) and m.group("fn") in _FASTHTML_TAGS: return True
     return False
@@ -294,7 +386,7 @@ def _filter_noise(issues: list[TypeIssue], target: Path, root: Path, search_root
     has_attr_err = any(i.rule in ("missing-attribute", "missing-union-attribute") for i in deduped)
     patched = _collect_patched_attrs(root, cfg, deduped, search_roots) if has_attr_err else set()
     has_fasthtml = _uses_fasthtml(cfg, deduped)
-    kept = [i for i in deduped if not _is_framework_noise(i, patched, has_fasthtml) and not _is_nb_noise(i, root, lib_root, nb_cache)]
+    kept = [i for i in deduped if not _is_framework_noise(i, patched, has_fasthtml, root, nb_cache) and not _is_nb_noise(i, root, lib_root, nb_cache)]
     return kept, len(issues) - len(kept)
 
 # %% #e70c73fe

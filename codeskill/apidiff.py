@@ -25,6 +25,7 @@ class ApiChange(CodeResult):
     old_value: str = ""
     new_value: str = ""
     explanation: str = ""
+    cascading: list[str] = field(default_factory=list)
 
     @property
     def addr(self) -> str:
@@ -33,7 +34,8 @@ class ApiChange(CodeResult):
 
     def _text(self) -> str:
         detail = f" ({self.old_value} -> {self.new_value})" if self.old_value or self.new_value else ""
-        return f"{self.addr} [{self.kind}] {self.object_path}{detail}"
+        extra = f" [+{len(self.cascading)} shifted: {', '.join(self.cascading)}]" if self.cascading else ""
+        return f"{self.addr} [{self.kind}] {self.object_path}{detail}{extra}"
 
 # %% #ae0fd438
 @dataclass(repr=False)
@@ -104,12 +106,56 @@ def _find_stale_exports(repo: Path, pkg_name: str) -> list[str]:
 def _breakage_location(br, repo: Path) -> tuple[str, int]:
     obj = br.obj
     target = obj.parent if (getattr(obj, "is_alias", False) and obj.parent is not None) else obj
-    fp = getattr(target, "relative_filepath", None) or getattr(target, "filepath", None)
+    fp = getattr(target, "filepath", None)
     if isinstance(fp, list): fp = fp[0] if fp else None
-    loc = rel_path(fp, repo) if isinstance(fp, Path) and fp.is_absolute() else (fp.as_posix() if isinstance(fp, Path) else str(fp or obj.path))
+    rres = repo.resolve()
+    if isinstance(fp, Path) and fp.is_absolute() and fp.resolve().is_relative_to(rres): loc = fp.resolve().relative_to(rres).as_posix()
+    else:
+        rfp = getattr(target, "relative_package_filepath", None) or getattr(target, "relative_filepath", None) or fp
+        if isinstance(rfp, list): rfp = rfp[0] if rfp else None
+        loc = rfp.as_posix() if isinstance(rfp, Path) else str(rfp or obj.path)
     if br.kind is griffe.BreakageKind.OBJECT_REMOVED: return loc, 0
     ln = getattr(obj, "alias_lineno", None) if getattr(obj, "is_alias", False) else getattr(obj, "lineno", None)
     return loc, int(ln or 0)
+
+
+# %% #e8a00fc6
+_POS_KINDS = frozenset({griffe.ParameterKind.positional_only, griffe.ParameterKind.positional_or_keyword})
+
+
+def _is_cascading_move(br, old_obj, new_obj, cache: dict) -> bool:
+    fp, pname = br.obj.path, getattr(br.old_value, "name", "")
+    if fp not in cache:
+        rel = fp.split(".", 1)[1] if "." in fp else ""
+        try: old_fn, new_fn = (old_obj[rel], new_obj[rel]) if rel else (old_obj, new_obj)
+        except KeyError: cache[fp] = None
+        else:
+            old_p = [p.name for p in getattr(old_fn, "parameters", ()) if p.kind in _POS_KINDS]
+            new_p = [p.name for p in getattr(new_fn, "parameters", ()) if p.kind in _POS_KINDS]
+            common = set(old_p) & set(new_p)
+            cache[fp] = ([p for p in old_p if p in common], [p for p in new_p if p in common])
+    pair = cache[fp]
+    return bool(pair and pname in pair[0] and pair[0][:pair[0].index(pname)] == pair[1][:pair[1].index(pname)])
+
+
+def _group_changes(raw_changes: list[tuple], old_obj, new_obj) -> list[ApiChange]:
+    removed_objs = {ch.object_path: ch for br, ch in raw_changes if br.kind is griffe.BreakageKind.OBJECT_REMOVED}
+    changes, last_cause, pending, order_cache = [], {}, {}, {}
+    for br, ch in raw_changes:
+        fp = br.obj.path
+        if br.kind in (griffe.BreakageKind.PARAMETER_REMOVED, griffe.BreakageKind.PARAMETER_ADDED_REQUIRED):
+            pname = getattr(br.old_value, "name", "") if br.kind is griffe.BreakageKind.PARAMETER_REMOVED else ""
+            field_ch = removed_objs.get(f"{fp.removesuffix('.__init__')}.{pname}") if fp.endswith(".__init__") and pname else None
+            cause = last_cause[fp] = field_ch or ch
+            if fp in pending: cause.cascading.extend(nm for nm, _ in pending.pop(fp))
+            if field_ch is None: changes.append(ch)
+        elif br.kind is griffe.BreakageKind.PARAMETER_MOVED and _is_cascading_move(br, old_obj, new_obj, order_cache):
+            pname = getattr(br.old_value, "name", "") or str(br.old_value)
+            if fp in last_cause: last_cause[fp].cascading.append(pname)
+            else: pending.setdefault(fp, []).append((pname, ch))
+        else: changes.append(ch)
+    for items in pending.values(): changes.extend(c for _, c in items)
+    return changes
 
 # %% #cb84d266
 def api_diff(
@@ -124,11 +170,11 @@ def api_diff(
     stale = [] if (allow_stale_export or head is not None) else _find_stale_exports(repo, pkg)
     old_obj = griffe.load_git(pkg, ref=base, repo=repo)
     new_obj = griffe.load_git(pkg, ref=head, repo=repo) if head is not None else griffe.load(pkg, search_paths=[repo])
-    changes, file_cache = [], {}
+    raw_changes, file_cache = [], {}
     for br in griffe.find_breaking_changes(old_obj, new_obj):
         loc, lineno = _breakage_location(br, repo)
         full = (repo / loc) if not Path(loc).is_absolute() else Path(loc)
         _, lh = line_addr(full, lineno, cache=file_cache) if (head is None and lineno > 0 and full.is_file()) else ("", "")
-        changes.append(ApiChange(kind=br.kind.value, object_path=br.obj.path, location=loc, lineno=lineno, lnhash=lh,
-            old_value=str(br.old_value), new_value=str(br.new_value), explanation=strip_ansi(br.explain())))
-    return ApiDiffReport(package=pkg, base=base, head=head or "WORKTREE", changes=changes, stale_exports=stale)
+        raw_changes.append((br, ApiChange(kind=br.kind.value, object_path=br.obj.path, location=loc, lineno=lineno, lnhash=lh,
+            old_value=str(br.old_value), new_value=str(br.new_value), explanation=strip_ansi(br.explain()))))
+    return ApiDiffReport(package=pkg, base=base, head=head or "WORKTREE", changes=_group_changes(raw_changes, old_obj, new_obj), stale_exports=stale)

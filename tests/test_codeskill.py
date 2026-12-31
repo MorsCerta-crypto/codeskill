@@ -104,6 +104,53 @@ def from_x(cls: Child) -> Child: return cls()
     assert all("Cannot resolve imported module `extpkg`" not in i.message for i in raw.issues)
 
 
+def test_type_check_store_attr_nb_class_and_cell_hunks(tmp_path):
+    repo = _init_repo(tmp_path, "nbf")
+    (repo / "pyproject.toml").write_text('[project]\nname = "nbf"\nversion = "0.1.0"\n')
+    pkg = repo / "nbf"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "model.py").write_text("class House:\n    def __init__(self, name: str): self.name = name\n")
+    (pkg / "draw.py").write_text("from nbf.model import House\ndef render(h: House) -> str: return h.name\n")
+    (repo / "ship").mkdir()
+    nb_path = repo / "ship" / "00_model.ipynb"
+    def _mk_nb(c2_extra=""):
+        cells = [
+            dict(cell_type="code", id="c0", metadata={}, outputs=[], execution_count=None, source=["#| default_exp model\n"]),
+            dict(cell_type="code", id="c1", metadata={}, outputs=[], execution_count=None, source=['def old_err(x: int) -> int:\n    return "bad"\n']),
+            dict(cell_type="code", id="c2", metadata={"nbdev": {"export": "true"}}, outputs=[], execution_count=None, source=[
+                "def store_attr(*a, **kw): pass\n",
+                "def patch(f): return f\n",
+                "from nbf.draw import render\n",
+                "class House:\n",
+                "    def __init__(self, name: str, skip: int = 0): store_attr(but='skip')\n",
+                "    def label(self): return self.name\n",
+                "class A: pass\nclass B: pass\n",
+                "@patch\ndef run(self: A): self._g, self._s = 1, 2; return self._g\n",
+                "@patch\ndef run(self: B): return 1\n",
+                "def both(x: A | B): return x.run()\n",
+                "h = House('x')\n",
+                "n = h.name\n",
+                "r = render(h)\n",
+                'legacy_in_c2: int = "old"\n',
+                c2_extra])]
+        return json.dumps(dict(nbformat=4, nbformat_minor=5, metadata={}, cells=cells))
+    nb_path.write_text(_mk_nb())
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "init")
+
+    nb_path.write_text(_mk_nb('bad_call = render("wrong")\n'))
+    rep = cs.type_check(repo / "ship", since="HEAD")
+    assert [(i.cell_id, i.rule, i.lineno) for i in rep.issues] == [("c2", "invalid-argument-type", 18)]
+    assert rep.filtered_out >= 2 and rep.noise_filtered >= 4
+    full_clean = cs.type_check(repo / "ship", all_issues=True)
+    assert all("has no attribute `name`" not in i.message and "has no attribute `_g`" not in i.message for i in full_clean.issues)
+    assert all("Expected `nbf.model.House`, found `House`" not in i.message for i in full_clean.issues)
+    raw = cs.type_check(repo / "ship", all_issues=True, raw=True)
+    assert any("has no attribute `name`" in i.message for i in raw.issues)
+    assert any("Expected `nbf.model.House`, found `House`" in i.message for i in raw.issues)
+
+
 def test_api_diff_breaking_and_stale(tmp_path):
     repo = _init_repo(tmp_path, "apidemo")
     (repo / "pyproject.toml").write_text('[project]\nname = "apidemo"\nversion = "0.1.0"\n')
@@ -139,6 +186,50 @@ def test_api_diff_breaking_and_stale(tmp_path):
 
     rep_allow = cs.api_diff(repo, base="main", allow_stale_export=True)
     assert rep_allow.stale_exports == [] and len(rep_allow.changes) >= 1
+
+
+def test_api_diff_groups_cascading_shifts(tmp_path):
+    repo = _init_repo(tmp_path, "dcdemo")
+    (repo / "pyproject.toml").write_text('[project]\nname = "dcdemo"\nversion = "0.1.0"\n')
+    pkg = repo / "dcdemo"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("from .m import Item, drop_p, swap_p\n")
+    mod = pkg / "m.py"
+    mod.write_text("""from dataclasses import dataclass
+
+@dataclass
+class Item:
+    a: int
+    b: int = 1
+    c: int = 2
+    d: int = 3
+    e: int = 4
+
+def drop_p(a: int, b: int = 1, c: int = 2): return a + b + c
+def swap_p(a: int, b: int): return a - b
+""")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "init")
+
+    mod.write_text("""from dataclasses import dataclass
+
+@dataclass
+class Item:
+    a: int
+    c: int = 2
+    e: int = 4
+
+def drop_p(b: int = 1, c: int = 2): return b + c
+def swap_p(b: int, a: int): return a - b
+""")
+    rep = cs.api_diff(repo, base="main")
+    by_obj = {c.object_path: c for c in rep.changes if c.object_path != "dcdemo.m.swap_p"}
+    assert set(by_obj) == {"dcdemo.m.Item.b", "dcdemo.m.Item.d", "dcdemo.m.drop_p"}
+    assert by_obj["dcdemo.m.Item.b"].cascading == ["c"] and "+1 shifted: c" in by_obj["dcdemo.m.Item.b"].render(limit=None)
+    assert by_obj["dcdemo.m.Item.d"].cascading == ["e"] and by_obj["dcdemo.m.Item.d"].location == "dcdemo/m.py"
+    assert by_obj["dcdemo.m.drop_p"].cascading == ["b", "c"]
+    swaps = [c for c in rep.changes if c.object_path == "dcdemo.m.swap_p"]
+    assert len(swaps) == 2 and all(c.kind == "Positional parameter was moved" for c in swaps)
 
 
 def test_evolution_hotspots_and_coupling(tmp_path):
